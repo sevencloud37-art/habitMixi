@@ -1,0 +1,43 @@
+name: Gerar Michi.ipa
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Gerar o projeto do Xcode
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Compilar para iPhone (sem assinatura; o Sideloadly assina)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project Michi.xcodeproj \
+            -scheme Michi \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Empacotar o .ipa
+        run: |
+          mkdir -p Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/Michi.app Payload/
+          zip -qry Michi.ipa Payload
+
+      - name: Guardar o .ipa para baixar
+        uses: actions/upload-artifact@v4
+        with:
+          name: Michi-ipa
+          path: Michi.ipa
