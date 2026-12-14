@@ -1,43 +1,78 @@
-name: Gerar Michi.ipa
+name: Gerar Michi Android
 
 on:
   push:
+    paths:
+      - 'android/**'
+      - 'ios/Michi/Web/**'
+      - '.github/workflows/build-android.yml'
   workflow_dispatch:
+    inputs:
+      publicar:
+        description: 'Publicar o .apk em Releases (página de downloads do GitHub)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Instalar XcodeGen
-        run: brew install xcodegen
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-      - name: Gerar o projeto do Xcode
-        working-directory: ios
-        run: xcodegen generate
+      - name: Versão (do index.html)
+        id: v
+        run: echo "ver=$(grep -oP "const VERSION='\K[0-9.]+" ios/Michi/Web/index.html)" >> "$GITHUB_OUTPUT"
 
-      - name: Compilar para iPhone (sem assinatura; o Sideloadly assina)
-        working-directory: ios
+      - name: Chave de assinatura (secrets)
+        env:
+          KS: ${{ secrets.MICHI_KEYSTORE_BASE64 }}
         run: |
-          xcodebuild \
-            -project Michi.xcodeproj \
-            -scheme Michi \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/michi.jks"
+            echo "MICHI_KEYSTORE_FILE=$RUNNER_TEMP/michi.jks" >> "$GITHUB_ENV"
+            echo "Usando a chave do Michi."
+          else
+            echo "::warning::Sem a chave (secret MICHI_KEYSTORE_BASE64). O APK sai com chave de teste e não serve para a Play Store."
+          fi
 
-      - name: Empacotar o .ipa
+      - name: Compilar APK e AAB
+        working-directory: android
+        env:
+          MICHI_KEYSTORE_PASSWORD: ${{ secrets.MICHI_KEYSTORE_PASSWORD }}
+          MICHI_KEY_ALIAS: ${{ secrets.MICHI_KEY_ALIAS }}
+          MICHI_KEY_PASSWORD: ${{ secrets.MICHI_KEY_PASSWORD }}
         run: |
-          mkdir -p Payload
-          cp -R ios/build/Build/Products/Release-iphoneos/Michi.app Payload/
-          zip -qry Michi.ipa Payload
+          chmod +x gradlew
+          ./gradlew --no-daemon assemblePlayRelease bundlePlayRelease assembleFreeRelease
 
-      - name: Guardar o .ipa para baixar
+      - name: Renomear
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/play/release/app-play-release.apk "out/Michi-${{ steps.v.outputs.ver }}.apk"
+          cp android/app/build/outputs/bundle/playRelease/app-play-release.aab "out/Michi-${{ steps.v.outputs.ver }}.aab"
+          cp android/app/build/outputs/apk/free/release/app-free-release.apk "out/Michi-${{ steps.v.outputs.ver }}-free.apk"
+
+      - name: Guardar para baixar
         uses: actions/upload-artifact@v4
         with:
-          name: Michi-ipa
-          path: Michi.ipa
+          name: Michi-android-${{ steps.v.outputs.ver }}
+          path: out/*
+
+      - name: Publicar em Releases
+        if: ${{ inputs.publicar }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${{ steps.v.outputs.ver }}
+          gh release create "android-v$V" "out/Michi-$V-free.apk" \
+            --title "Michi $V (Android)" \
+            --notes "Michi — o caminho dos hábitos. Versão $V para Android." \
+            || gh release upload "android-v$V" "out/Michi-$V-free.apk" --clobber
