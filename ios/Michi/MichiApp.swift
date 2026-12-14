@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UserNotifications
 
 // Michi — o caminho dos hábitos.
 // The whole app lives in Web/index.html; this shell shows it full screen,
@@ -65,6 +66,7 @@ struct MichiWebView: UIViewRepresentable {
         contentController.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         contentController.add(context.coordinator, name: "michiSave")
         contentController.add(context.coordinator, name: "michiShare")
+        contentController.add(context.coordinator, name: "michiRem")
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
@@ -96,6 +98,8 @@ struct MichiWebView: UIViewRepresentable {
             switch message.name {
             case "michiSave":
                 Store.save(message.body as? String ?? "")
+            case "michiRem":
+                handleReminders(message.body as? String ?? "")
             case "michiShare":
                 guard let dataURL = message.body as? String,
                       let range = dataURL.range(of: "base64,"),
@@ -104,6 +108,47 @@ struct MichiWebView: UIViewRepresentable {
                 presentShare(image)
             default:
                 break
+            }
+        }
+
+        /// Daily habit reminders: the page sends the next 7 days (already skipping days that are
+        /// marked or off); they replace every reminder scheduled before.
+        private func handleReminders(_ text: String) {
+            guard let data = text.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            let center = UNUserNotificationCenter.current()
+            if obj["ask"] != nil {
+                center.requestAuthorization(options: [.alert, .sound]) { _, _ in self.reportPermission() }
+                return
+            }
+            let items = (obj["items"] as? [[String: Any]]) ?? []
+            center.getPendingNotificationRequests { requests in
+                let old = requests.map { $0.identifier }.filter { $0.hasPrefix("michi-") }
+                center.removePendingNotificationRequests(withIdentifiers: old)
+                guard !items.isEmpty else { return }
+                center.getNotificationSettings { settings in
+                    guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+                    for item in items.prefix(60) {
+                        guard let key = item["k"] as? String, let at = (item["at"] as? NSNumber)?.doubleValue else { continue }
+                        let content = UNMutableNotificationContent()
+                        content.title = item["title"] as? String ?? "Michi"
+                        content.body = item["body"] as? String ?? ""
+                        content.sound = .default
+                        let date = Date(timeIntervalSince1970: at / 1000)
+                        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+                        center.add(UNNotificationRequest(identifier: "michi-" + key, content: content, trigger: trigger))
+                    }
+                }
+            }
+        }
+
+        private func reportPermission() {
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                let ok = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+                DispatchQueue.main.async {
+                    self.webView?.evaluateJavaScript("window.michiRemPerm&&window.michiRemPerm(\(ok))", completionHandler: nil)
+                }
             }
         }
 
